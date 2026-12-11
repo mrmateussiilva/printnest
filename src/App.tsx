@@ -32,7 +32,7 @@ export default function App() {
             <div>
               <div className="flex items-center gap-2.5">
                 <h1 className="text-base font-extrabold tracking-tight">
-                  STUDIO DE IMPRESSÃO
+                  PRINTNEST
                 </h1>
                 <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
                   v2.0 Rust + Tauri

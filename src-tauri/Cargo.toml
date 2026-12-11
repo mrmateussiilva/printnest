@@ -1,12 +1,12 @@
 [package]
-name = "studio-impressao"
+name = "printnest"
 version = "2.0.0"
-description = "Studio de Impressao - Packing inteligente, classificacao e geracao de DXF CNC"
-authors = ["Studio de Impressao"]
+description = "PrintNest - Nesting inteligente de rolos e classificacao visual"
+authors = ["PrintNest"]
 edition = "2021"
 
 [lib]
-name = "studio_impressao_lib"
+name = "printnest_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

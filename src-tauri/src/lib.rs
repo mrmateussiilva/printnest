@@ -651,7 +651,7 @@ pub fn run() {
             teach_test_image,
         ])
         .run(tauri::generate_context!())
-        .expect("erro ao iniciar Studio de Impressao");
+        .expect("erro ao iniciar PrintNest");
 }
 
 #[cfg(test)]
