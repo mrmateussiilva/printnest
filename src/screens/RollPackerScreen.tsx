@@ -172,7 +172,13 @@ export const RollPackerScreen: React.FC<Props> = ({ onStatusChange }) => {
   };
 
   const handleCategoryChange = async (itemId: number, category: string) => {
-    await updateItemCategory(itemId, category, true);
+    try {
+      await updateItemCategory(itemId, category, true);
+    } catch (error) {
+      appendLog(`Falha ao salvar a correção: ${String(error)}\n`, "err");
+      setActiveTab("logs");
+      return;
+    }
     setItems((prev) =>
       prev.map((it) =>
         it.id === itemId
@@ -193,7 +199,13 @@ export const RollPackerScreen: React.FC<Props> = ({ onStatusChange }) => {
   };
 
   const handleQualityChange = async (itemId: number, quality: string) => {
-    await updateItemQuality(itemId, quality, true);
+    try {
+      await updateItemQuality(itemId, quality, true);
+    } catch (error) {
+      appendLog(`Falha ao salvar a correção: ${String(error)}\n`, "err");
+      setActiveTab("logs");
+      return;
+    }
     setItems((prev) =>
       prev.map((it) =>
         it.id === itemId ? { ...it, quality, qualityConfidence: 100 } : it

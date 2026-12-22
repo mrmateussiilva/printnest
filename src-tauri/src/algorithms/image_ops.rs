@@ -179,6 +179,12 @@ pub fn load_rgba_with_dpi(path: &Path) -> Result<(RgbaImage, f64)> {
     Ok((rgba, dpi))
 }
 
+pub fn prepare_art(path: &Path, threshold: u8) -> Result<RgbaImage> {
+    let (raw, dpi) = load_rgba_with_dpi(path)?;
+    let normalized = normalize_to_100dpi(raw, dpi);
+    Ok(crop_transparent(&remove_background(&normalized, threshold, 18)))
+}
+
 pub fn resize_rgba(img: &RgbaImage, new_w: u32, new_h: u32, filter: FilterType) -> RgbaImage {
     let dst_w = new_w.max(1);
     let dst_h = new_h.max(1);
@@ -662,19 +668,13 @@ pub fn process_single_image(
     let im = match processed_img {
         Some(cached) => cached,
         None => {
-            let (raw_img, dpi) = match load_rgba_with_dpi(file) {
+            let cropped = match prepare_art(file, threshold) {
                 Ok(v) => v,
                 Err(e) => {
                     logs.push((format!("  ✗ Erro ao abrir '{}': {}\n", filename, e), "err".into()));
                     return SingleProcessOutput { item: None, logs };
                 }
             };
-            let norm = normalize_to_100dpi(raw_img, dpi);
-            let no_bg = remove_background(&norm, threshold, 18);
-            drop(norm);
-            let cropped = crop_transparent(&no_bg);
-            drop(no_bg);
-
             // Salva cache no SSD local (apenas para imagens <= 16 MP para não estourar RAM)
             if let Some(cpath) = cached_png {
                 if (cropped.width() as u64) * (cropped.height() as u64) <= 16_000_000 {

@@ -35,6 +35,7 @@ export interface RollPackSummary {
   outputPath: string;
   outputPaths: string[];
   packedCount: number;
+  requestedCount: number;
   finalWidthPx: number;
   finalHeightPx: number;
   finalWidthCm: number;
@@ -195,4 +196,15 @@ export async function teachTestImage(
   quality: string
 ): Promise<boolean> {
   return invoke<boolean>("teach_test_image", { category, quality });
+}
+
+export interface CategoryScore {
+  category: string;
+  correct: number;
+  evaluated: number;
+  unreadable: number;
+}
+
+export function evaluateCategories(folder: string): Promise<CategoryScore[]> {
+  return invoke("evaluate_categories", { folder });
 }

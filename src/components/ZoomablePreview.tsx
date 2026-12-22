@@ -80,7 +80,7 @@ export const ZoomablePreview: React.FC<Props> = ({ summary }) => {
         <div className="p-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)]">
           <p className="text-[11px] text-[var(--text-muted)]">Área Total</p>
           <p className="text-sm font-bold text-[var(--text-primary)] mt-1">
-            {summary.totalAreaM2} m² ({summary.packedCount} pçs)
+            {summary.totalAreaM2} m² ({summary.packedCount} de {summary.requestedCount} artes conferidas)
           </p>
         </div>
         <div className="p-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)]">

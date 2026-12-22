@@ -22,8 +22,7 @@ use crate::algorithms::classifier::{
     get_prod_classifier, get_quality_classifier, ImageClassifier,
 };
 use crate::algorithms::image_ops::{
-    cm_to_px, crop_transparent, load_rgba_with_dpi, normalize_to_100dpi, process_images_folder,
-    remove_background,
+    cm_to_px, prepare_art, process_images_folder,
 };
 use crate::services::roll_packer::{execute_roll_packer, RollPackRequest, RollPackSummary};
 use crate::state::AppState;
@@ -172,24 +171,36 @@ async fn update_item_category(
     category: String,
     learn: bool,
 ) -> Result<bool, String> {
-    let (img_clone, name_clone) = {
-        let mut items = state.items.write().unwrap();
-        let Some(item) = items.iter_mut().find(|i| i.id == item_id) else {
-            return Err("Item não encontrado".into());
-        };
-        item.category = category.clone();
-        item.category_confidence = 100.0;
-        (item.image.clone(), item.name.clone())
+    let label = category.clone();
+    let (image, path, name) = {
+        let items = state.items.read().unwrap();
+        let item = items
+            .iter()
+            .find(|i| i.id == item_id)
+            .ok_or("Item não encontrado")?;
+        (
+            learn.then(|| item.image.clone()),
+            item.path.clone(),
+            item.name.clone(),
+        )
     };
-
-    if learn {
+    if let Some(image) = image {
         tokio::task::spawn_blocking(move || {
-            let mut cls = get_prod_classifier().write().unwrap();
-            cls.learn_sample(&img_clone, &category, &name_clone);
+            get_prod_classifier()
+                .write()
+                .unwrap()
+                .learn_sample(&image, &label, &name)
         })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())??;
     }
+    let mut items = state.items.write().unwrap();
+    let item = items
+        .iter_mut()
+        .find(|i| i.id == item_id && i.path == path)
+        .ok_or("A pasta de artes mudou durante a correção")?;
+    item.category = category;
+    item.category_confidence = 100.0;
     Ok(true)
 }
 
@@ -200,24 +211,36 @@ async fn update_item_quality(
     quality: String,
     learn: bool,
 ) -> Result<bool, String> {
-    let (img_clone, name_clone) = {
-        let mut items = state.items.write().unwrap();
-        let Some(item) = items.iter_mut().find(|i| i.id == item_id) else {
-            return Err("Item não encontrado".into());
-        };
-        item.quality = quality.clone();
-        item.quality_confidence = 100.0;
-        (item.image.clone(), item.name.clone())
+    let label = quality.clone();
+    let (image, path, name) = {
+        let items = state.items.read().unwrap();
+        let item = items
+            .iter()
+            .find(|i| i.id == item_id)
+            .ok_or("Item não encontrado")?;
+        (
+            learn.then(|| item.image.clone()),
+            item.path.clone(),
+            item.name.clone(),
+        )
     };
-
-    if learn {
+    if let Some(image) = image {
         tokio::task::spawn_blocking(move || {
-            let mut cls = get_quality_classifier().write().unwrap();
-            cls.learn_sample(&img_clone, &quality, &name_clone);
+            get_quality_classifier()
+                .write()
+                .unwrap()
+                .learn_sample(&image, &label, &name)
         })
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())??;
     }
+    let mut items = state.items.write().unwrap();
+    let item = items
+        .iter_mut()
+        .find(|i| i.id == item_id && i.path == path)
+        .ok_or("A pasta de artes mudou durante a correção")?;
+    item.quality = quality;
+    item.quality_confidence = 100.0;
     Ok(true)
 }
 
@@ -510,10 +533,7 @@ async fn diagnose_test_image(
         .to_string();
 
     let (clean_img, feat, prod_res, qual_res) = tokio::task::spawn_blocking(move || {
-        let (raw, dpi) = load_rgba_with_dpi(&path).map_err(|e| e.to_string())?;
-        let norm = normalize_to_100dpi(raw, dpi);
-        let no_bg = remove_background(&norm, 245, 18);
-        let clean = crop_transparent(&no_bg);
+        let clean = prepare_art(&path, 245).map_err(|e| e.to_string())?;
         let feat = ImageClassifier::extract_features(&clean)
             .ok_or_else(|| "Falha ao extrair features da imagem.".to_string())?;
         let prod_res = {
@@ -567,6 +587,23 @@ async fn diagnose_test_image(
 }
 
 #[tauri::command]
+async fn evaluate_categories(
+    folder: String,
+) -> Result<Vec<algorithms::classifier::CategoryScore>, String> {
+    tokio::task::spawn_blocking(move || {
+        let mut classifier = get_prod_classifier().write().unwrap();
+        if !classifier.trained && !classifier.train(false) {
+            return Err("Treinamento de produção indisponível".into());
+        }
+        classifier
+            .evaluate_folder(std::path::Path::new(&folder))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn teach_test_image(
     state: State<'_, AppState>,
     category: String,
@@ -580,11 +617,12 @@ async fn teach_test_image(
         get_prod_classifier()
             .write()
             .unwrap()
-            .learn_sample(&img, &category, &filename);
+            .learn_sample(&img, &category, &filename)?;
         get_quality_classifier()
             .write()
             .unwrap()
-            .learn_sample(&img, &quality, &filename);
+            .learn_sample(&img, &quality, &filename)
+            .map_err(|e| format!("Categoria salva; falha ao ensinar a qualidade: {e}"))?;
         Ok(true)
     })
     .await
@@ -650,6 +688,7 @@ pub fn run() {
             clear_classifier_cache,
             diagnose_test_image,
             teach_test_image,
+            evaluate_categories,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar PrintNest");
@@ -659,7 +698,7 @@ pub fn run() {
 mod tests {
     use super::algorithms::classifier::{ImageClassifier, KeywordRulesEngine};
     use super::algorithms::image_ops::{cm_to_px, px_to_cm, remove_background};
-    use super::algorithms::packing::{build_canvas, pack_images_masked};
+    use super::algorithms::packing::{build_canvas, pack_strategy};
     use image::{Rgba, RgbaImage};
     use std::sync::atomic::AtomicBool;
 
@@ -700,7 +739,7 @@ mod tests {
 
         // Packing poligonal
         let cancel = AtomicBool::new(false);
-        let res = pack_images_masked(
+        let res = pack_strategy(
             &[(0, clean1.clone()), (1, clean1.clone())],
             300,
             10,
@@ -708,6 +747,7 @@ mod tests {
             4,
             true,
             "balanced",
+            true,
             &cancel,
         );
         assert_eq!(res.placements.len(), 2);

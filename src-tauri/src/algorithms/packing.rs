@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use image::{imageops, Rgba, RgbaImage};
 use rand::seq::SliceRandom;
-use rand::Rng;
+use rand::{Rng, SeedableRng};
 use rayon::prelude::*;
 
 use super::image_ops::trim_empty_borders;
@@ -395,6 +395,7 @@ pub struct PackedPlacement {
 
 pub struct PackResult {
     pub placements: Vec<PackedPlacement>,
+    pub target_members: Vec<Vec<usize>>,
     pub target_images: Vec<RgbaImage>,
     pub final_w: usize,
     pub final_h: usize,
@@ -681,11 +682,7 @@ fn find_valid_positions(
         }
     }
 
-    if results.is_empty() {
-        vec![(margin, search_h.saturating_sub(h_m).max(margin))]
-    } else {
-        results
-    }
+    results
 }
 
 fn run_single_pass(
@@ -785,7 +782,7 @@ fn run_single_pass(
                     y,
                     margin,
                     margin,
-                    max_y_used + v.h + step,
+                    occ.h,
                     max_width.saturating_sub(margin),
                 );
                 (v, rx, ry)
@@ -800,7 +797,7 @@ fn run_single_pass(
             by,
             margin,
             by.saturating_sub(32).max(margin),
-            (max_y_used + spacing + chosen_var.h + step).min(occ.h),
+            occ.h,
             max_width.saturating_sub(margin),
         );
 
@@ -829,6 +826,7 @@ fn run_single_pass(
     let final_h = max_y_used + margin;
     let useful_area_px = placed.iter().map(|p| p.area).sum();
     PackResult {
+        target_members: Vec::new(),
         placements: placed,
         target_images: Vec::new(),
         final_w: max_width,
@@ -926,15 +924,19 @@ fn create_interlocking_pair(
     let a_trim = trim_empty_borders(img_a);
     let b_rot = trim_empty_borders(&rotate_image_angle(img_b, 180));
 
-    let (mask_a, _) = BitGrid::from_alpha(&a_trim);
-    let (mask_b, _) = BitGrid::from_alpha(&b_rot);
+    let (mask_a, area_a) = BitGrid::from_alpha(&a_trim);
+    let (mask_b, area_b) = BitGrid::from_alpha(&b_rot);
+    if area_a == 0 || area_b == 0 {
+        return None;
+    }
 
     let w_a = mask_a.w;
     let h_a = mask_a.h;
     let w_b = mask_b.w;
     let h_b = mask_b.h;
 
-    if w_a == 0 || h_a == 0 || w_b == 0 || h_b == 0 || w_a + w_b > usable_width {
+    let min_x = w_a.saturating_sub(w_b / 2);
+    if min_x + w_b > usable_width || w_a > usable_width {
         return None;
     }
 
@@ -949,7 +951,7 @@ fn create_interlocking_pair(
     };
     occ.stamp_or(&dilated_a, -(spacing as isize), -(spacing as isize));
 
-    let low = w_a.saturating_sub(w_b / 2) as isize;
+    let low = min_x as isize;
     let high = (w_a + spacing) as isize;
     let mut best_x = high;
 
@@ -975,6 +977,9 @@ fn create_interlocking_pair(
     }
 
     let bx = best_x.max(0) as usize;
+    if occ.collides(&mask_b, bx as isize, 0, max_h) {
+        return None;
+    }
     let pair_w = bx + w_b;
     if pair_w == 0 || pair_w > usable_width {
         return None;
@@ -995,7 +1000,7 @@ fn create_interlocking_pair(
     }
 }
 
-pub fn pack_images_masked(
+pub fn pack_strategy(
     images: &[(usize, RgbaImage)],
     max_width: usize,
     spacing: usize,
@@ -1003,14 +1008,16 @@ pub fn pack_images_masked(
     step: usize,
     allow_rotate: bool,
     performance_mode: &str,
+    use_pairs: bool,
     cancel: &AtomicBool,
 ) -> PackResult {
     let usable_width = max_width.saturating_sub(2 * margin).max(1);
     let scale = 8usize;
 
     // Pareamento entrelaçado (equivalente ao _create_interlocking_pair do Python)
+    let mut target_members = Vec::new();
     let target_pairs: Vec<(usize, RgbaImage)> =
-        if allow_rotate && performance_mode != "fast" && images.len() >= 2 {
+        if use_pairs && allow_rotate && performance_mode != "fast" && images.len() >= 2 {
             let mut used = vec![false; images.len()];
             let mut paired = Vec::with_capacity(images.len());
             for i in 0..images.len() {
@@ -1025,6 +1032,7 @@ pub fn pack_images_masked(
                     if let Some(pair_img) =
                         create_interlocking_pair(&images[i].1, &images[j].1, spacing, usable_width)
                     {
+                        target_members.push(vec![images[i].0, images[j].0]);
                         paired.push((images[i].0, pair_img));
                         used[i] = true;
                         used[j] = true;
@@ -1033,12 +1041,14 @@ pub fn pack_images_masked(
                     }
                 }
                 if !matched {
+                    target_members.push(vec![images[i].0]);
                     paired.push(images[i].clone());
                     used[i] = true;
                 }
             }
             paired
         } else {
+            target_members.extend(images.iter().map(|(id, _)| vec![*id]));
             images.to_vec()
         };
 
@@ -1053,7 +1063,7 @@ pub fn pack_images_masked(
                 usable_width,
                 spacing,
                 allow_rotate,
-                performance_mode,
+                if target_members[t_idx].len() > 1 { "balanced" } else { performance_mode },
                 scale,
             )
         })
@@ -1065,6 +1075,7 @@ pub fn pack_images_masked(
     if prepared_base.is_empty() {
         return PackResult {
             placements: Vec::new(),
+            target_members,
             target_images,
             final_w: max_width,
             final_h: margin * 2,
@@ -1091,6 +1102,7 @@ pub fn pack_images_masked(
             performance_mode,
             cancel,
         );
+        res.target_members = target_members;
         res.target_images = target_images;
         return res;
     }
@@ -1111,7 +1123,7 @@ pub fn pack_images_masked(
 
     let pop_size = if performance_mode == "quality" { 6 } else { 4 };
     let num_gens = if performance_mode == "quality" { 2 } else { 1 };
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rngs::StdRng::seed_from_u64(42);
 
     let seeds = [&seed1, &seed2, &seed3];
     let mut population = vec![seed1.clone(), seed2.clone(), seed3.clone()];
@@ -1179,14 +1191,86 @@ pub fn pack_images_masked(
     }
 
     let mut final_res = best_result.unwrap_or(PackResult {
+        target_members: Vec::new(),
         placements: Vec::new(),
         target_images: Vec::new(),
         final_w: max_width,
         final_h: margin * 2,
         useful_area_px: 0,
     });
+    final_res.target_members = target_members;
     final_res.target_images = target_images;
     final_res
+}
+
+/// Check the same raster the JPEG compositor will draw. The pair builder checks
+/// internal clearance before merging; quarter turns preserve that clearance.
+pub fn validate_layout(
+    result: &PackResult,
+    requested: &[(usize, &str)],
+    margin: usize,
+    spacing: usize,
+) -> Result<usize, String> {
+    let mut occupied = BitGrid::new(result.final_w, result.final_h);
+    let mut seen = HashSet::new();
+    let mut errors = Vec::new();
+    let names: std::collections::HashMap<_, _> = requested.iter().copied().collect();
+    for placement in &result.placements {
+        let ids = &result.target_members[placement.target_idx];
+        let label = ids
+            .iter()
+            .map(|id| names.get(id).copied().unwrap_or("?"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        for id in ids {
+            if !names.contains_key(id) || !seen.insert(*id) {
+                errors.push(format!("{label}: identificação duplicada ou desconhecida"));
+            }
+        }
+        let image = placed_image(&result.target_images[placement.target_idx], placement.angle);
+        let (mask, area) = BitGrid::from_alpha(&image);
+        if area == 0
+            || placement.x < margin
+            || placement.y < margin
+            || placement.x + mask.w > result.final_w.saturating_sub(margin)
+            || placement.y + mask.h > result.final_h.saturating_sub(margin)
+        {
+            errors.push(format!("{label}: arte vazia ou fora da margem"));
+            continue;
+        }
+        if occupied.collides(
+            &mask,
+            placement.x as isize,
+            placement.y as isize,
+            result.final_h,
+        ) {
+            errors.push(format!("{label}: sobreposição ou espaçamento insuficiente"));
+        }
+        occupied.stamp_or(
+            &mask.dilate_circular(spacing),
+            placement.x as isize - spacing as isize,
+            placement.y as isize - spacing as isize,
+        );
+    }
+    for (id, name) in requested {
+        if !seen.contains(id) {
+            errors.push(format!("{name}: sem encaixe na largura útil com as rotações permitidas ou sem pixels visíveis"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(seen.len())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+fn placed_image(base: &RgbaImage, angle: i32) -> RgbaImage {
+    let trimmed = trim_empty_borders(base);
+    if angle == 0 {
+        trimmed
+    } else {
+        trim_empty_borders(&rotate_image_angle(&trimmed, angle))
+    }
 }
 
 /// Composição final do canvas RGBA com alpha-blending inteiro sobre fundo branco.
@@ -1203,14 +1287,7 @@ pub fn build_canvas(
         let Some(base_img) = target_images.get(p.target_idx) else {
             continue;
         };
-        let rotated_owned;
-        let img_ref: &RgbaImage = if p.angle == 0 {
-            rotated_owned = trim_empty_borders(base_img);
-            &rotated_owned
-        } else {
-            rotated_owned = trim_empty_borders(&rotate_image_angle(base_img, p.angle));
-            &rotated_owned
-        };
+        let img_ref = placed_image(base_img, p.angle);
         let src = img_ref.as_raw();
         let sw = img_ref.width() as usize;
         let sh = img_ref.height() as usize;

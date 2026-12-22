@@ -11,7 +11,7 @@ use once_cell::sync::Lazy;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::image_ops::{is_valid_image_ext, resize_rgba};
+use super::image_ops::{is_valid_image_ext, prepare_art, resize_rgba};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassificationResult {
@@ -219,6 +219,14 @@ impl KeywordRulesEngine {
     }
 }
 
+#[derive(Serialize)]
+pub struct CategoryScore {
+    category: String,
+    correct: usize,
+    evaluated: usize,
+    unreadable: usize,
+}
+
 pub struct ImageClassifier {
     pub training_dir: PathBuf,
     pub name: String,
@@ -231,7 +239,7 @@ pub struct ImageClassifier {
 
 impl ImageClassifier {
     pub fn new(training_dir: PathBuf, name: &str) -> Self {
-        let cache_file = get_app_config_dir().join(format!("cache_{}.json", name.to_lowercase()));
+        let cache_file = get_app_config_dir().join(format!("cache_v2_{}.json", name.to_lowercase()));
         Self {
             training_dir,
             name: name.to_string(),
@@ -443,7 +451,12 @@ impl ImageClassifier {
             let feats: Vec<FeatureVector> = files
                 .par_iter()
                 .filter_map(|p| {
-                    let im = image::open(p).ok()?.to_rgba8();
+                    // Samples saved by learn_sample already contain the prepared raster.
+                    let im = if p.file_name()?.to_str()?.ends_with("_learned.png") {
+                        image::open(p).ok()?.to_rgba8()
+                    } else {
+                        prepare_art(p, 245).ok()?
+                    };
                     Self::extract_features(&im)
                 })
                 .collect();
@@ -588,10 +601,37 @@ impl ImageClassifier {
     }
 
     /// Aprendizado incremental em tempo real (RAM + cache JSON + arquivo em disco).
-    pub fn learn_sample(&mut self, img: &RgbaImage, category: &str, filename: &str) -> bool {
-        let Some(feat) = Self::extract_features(img) else {
-            return false;
-        };
+    pub fn learn_sample(
+        &mut self,
+        img: &RgbaImage,
+        category: &str,
+        filename: &str,
+    ) -> Result<(), String> {
+        if Path::new(category).file_name().and_then(|s| s.to_str()) != Some(category) {
+            return Err("Nome de categoria inválido".into());
+        }
+        let feat = Self::extract_features(img).ok_or("Amostra sem características visuais")?;
+        let folder = self.training_dir.join(category);
+        fs::create_dir_all(&folder)
+            .map_err(|e| format!("Falha ao acessar {}: {e}", folder.display()))?;
+        let stem = Path::new(filename)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("sample");
+        let dest = folder.join(format!("{stem}_learned.png"));
+        let replaces_sample = dest.exists();
+        let temp = tempfile::NamedTempFile::new_in(&folder).map_err(|e| e.to_string())?;
+        img.write_to(&mut temp.as_file(), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        temp.as_file().sync_all().map_err(|e| e.to_string())?;
+        temp.persist(&dest)
+            .map_err(|e| format!("Falha ao salvar {}: {e}", dest.display()))?;
+        if replaces_sample || !self.trained {
+            return self
+                .train(true)
+                .then_some(())
+                .ok_or_else(|| "Amostra salva; falha ao reler o treinamento".into());
+        }
 
         if !self.category_names.iter().any(|c| c == category) {
             self.category_names.push(category.to_string());
@@ -603,18 +643,54 @@ impl ImageClassifier {
         self.trained = true;
         self.save_to_cache();
 
-        // Salvar amostra física se a pasta de treinamento for gravável
-        let cat_dir = self.training_dir.join(category);
-        if fs::create_dir_all(&cat_dir).is_ok() {
-            let safe_name = Path::new(filename)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("sample");
-            let dest = cat_dir.join(format!("{}_learned.png", safe_name));
-            let _ = img.save(dest);
-        }
+        Ok(())
+    }
 
-        true
+    pub fn evaluate_folder(&self, folder: &Path) -> anyhow::Result<Vec<CategoryScore>> {
+        let root = folder.canonicalize()?;
+        let training = self.training_dir.canonicalize()?;
+        anyhow::ensure!(
+            !root.starts_with(&training) && !training.starts_with(&root),
+            "Escolha pedidos separados da pasta de treinamento"
+        );
+        let mut scores = Vec::new();
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let category = entry.file_name().to_string_lossy().into_owned();
+            let mut score = CategoryScore {
+                category,
+                correct: 0,
+                evaluated: 0,
+                unreadable: 0,
+            };
+            for entry in fs::read_dir(entry.path())? {
+                let file = entry?;
+                if !file.file_type()?.is_file() || !is_valid_image_ext(&file.path()) {
+                    continue;
+                }
+                match prepare_art(&file.path(), 245) {
+                    Ok(image) => {
+                        let filename = file.file_name();
+                        let result = self.classify_with_details(&image, filename.to_str());
+                        score.correct += usize::from(result.category == score.category);
+                        score.evaluated += 1;
+                    }
+                    Err(_) => score.unreadable += 1,
+                }
+            }
+            if score.evaluated + score.unreadable > 0 {
+                scores.push(score);
+            }
+        }
+        anyhow::ensure!(
+            !scores.is_empty(),
+            "Coloque as artes em subpastas com os nomes das categorias corretas"
+        );
+        scores.sort_by(|a, b| a.category.cmp(&b.category));
+        Ok(scores)
     }
 
     pub fn list_categories(&mut self) -> Vec<String> {
@@ -830,4 +906,53 @@ pub fn get_prod_classifier() -> &'static RwLock<ImageClassifier> {
 
 pub fn get_quality_classifier() -> &'static RwLock<ImageClassifier> {
     &QUALITY_CLASSIFIER
+}
+
+#[cfg(test)]
+mod training_tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn persisted_examples_match_inference_and_evaluation_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let training = dir.path().join("training");
+        let validation = dir.path().join("validation");
+        let category = "exemplo";
+        for folder in [&training, &validation] {
+            fs::create_dir_all(folder.join(category)).unwrap();
+        }
+        let raw = RgbaImage::from_fn(80, 60, |x, y| {
+            if (10..54).contains(&x) && (4..45).contains(&y) {
+                Rgba([20, 40, 80, 255])
+            } else {
+                Rgba([255; 4])
+            }
+        });
+        let sample = training.join(category).join("original.png");
+        raw.save(&sample).unwrap();
+        let mut cls = ImageClassifier::new(training.clone(), "teste");
+        cls.cache_file = dir.path().join("cache.json");
+        assert!(cls.train(true));
+        let prepared = prepare_art(&sample, 245).unwrap();
+        let expected = ImageClassifier::extract_features(&prepared).unwrap();
+        assert_eq!(cls.features[category][0].width_cm, expected.width_cm);
+        cls.learn_sample(&prepared, category, "novo.png").unwrap();
+        cls.learn_sample(&prepared, category, "novo.png").unwrap();
+        assert_eq!(cls.features[category].len(), 2);
+        raw.save(validation.join(category).join("pedido.png"))
+            .unwrap();
+        fs::write(validation.join(category).join("ilegivel.png"), b"x").unwrap();
+        assert!(cls.evaluate_folder(&training).is_err());
+        let scores = cls.evaluate_folder(&validation).unwrap();
+        assert_eq!(
+            (scores[0].correct, scores[0].evaluated, scores[0].unreadable),
+            (1, 1, 1)
+        );
+        fs::write(training.join("indisponivel"), b"x").unwrap();
+        assert!(cls
+            .learn_sample(&prepared, "indisponivel", "pedido.png")
+            .is_err());
+        assert!(!cls.features.contains_key("indisponivel"));
+    }
 }

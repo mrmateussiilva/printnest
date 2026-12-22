@@ -22,6 +22,8 @@ import {
   clearClassifierCache,
   deleteClassifierCategory,
   diagnoseTestImage,
+  evaluateCategories,
+  type CategoryScore,
   forceRetrainClassifier,
   getClassifierOverview,
   renameClassifierCategory,
@@ -201,6 +203,24 @@ export const ClassifierManagerScreen: React.FC<Props> = ({ onStatusChange }) => 
       showNotice(
         `Imagem ensinada como [${teachCat.trim()}] / [${teachQual}]!`
       );
+    } catch (error) {
+      setTaughtOk(false);
+      showNotice(String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const [scores, setScores] = useState<CategoryScore[]>([]);
+  const handleEvaluate = async () => {
+    const folder = await open({ directory: true, title: "Pedidos de validação por categoria" });
+    if (typeof folder !== "string") return;
+    setBusy(true);
+    setScores([]);
+    try {
+      setScores(await evaluateCategories(folder));
+    } catch (error) {
+      showNotice(String(error));
     } finally {
       setBusy(false);
     }
@@ -484,6 +504,23 @@ export const ClassifierManagerScreen: React.FC<Props> = ({ onStatusChange }) => 
                 Testar Imagem...
               </button>
             </div>
+
+            <section className="p-4 rounded-xl border border-[var(--border-color)] bg-[var(--bg-card)]">
+              <h3 className="text-sm font-bold">Acertos por categoria de produção</h3>
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
+                Use pedidos que ficaram fora do treino. Separe as imagens em subpastas com o nome da categoria correta.
+              </p>
+              <button disabled={busy} onClick={handleEvaluate} className="mt-3 text-sm underline disabled:opacity-50">
+                Avaliar pasta de pedidos
+              </button>
+              {scores.length > 0 && <ul className="mt-3 space-y-1 text-sm">
+                {scores.map(row => <li key={row.category}>
+                  <strong>{row.category}</strong> · {row.correct} de {row.evaluated} corretas
+                  {row.evaluated > 0 && ` (${Math.round(100 * row.correct / row.evaluated)}%)`}
+                  {row.unreadable > 0 && ` · ${row.unreadable} ilegíveis`}
+                </li>)}
+              </ul>}
+            </section>
 
             {diag && (
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
