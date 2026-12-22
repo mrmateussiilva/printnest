@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Brain, Layers, Moon, Sun, Zap } from "lucide-react";
 import { RollPackerScreen } from "./screens/RollPackerScreen";
 import { ClassifierManagerScreen } from "./screens/ClassifierManagerScreen";
+import { UpdateNotice } from "./components/UpdateNotice";
 import { ResourceMonitor } from "./components/ResourceMonitor";
 
 export default function App() {
@@ -35,7 +36,7 @@ export default function App() {
                   PRINTNEST
                 </h1>
                 <span className="px-2 py-0.5 text-[10px] font-bold uppercase rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30">
-                  v2.0 Rust + Tauri
+                  Rust + Tauri
                 </span>
               </div>
               <p className="text-xs text-[var(--text-muted)]">
@@ -85,6 +86,8 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      <UpdateNotice />
 
       {/* Main Content — mantém Rolo Packer montado em background ao trocar de aba */}
       <div className={activeScreen === "packer" ? "flex flex-1 min-h-0" : "hidden"}>

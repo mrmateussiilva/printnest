@@ -1,6 +1,6 @@
 [package]
 name = "printnest"
-version = "2.0.0"
+version = "2.0.1"
 description = "PrintNest - Nesting inteligente de rolos e classificacao visual"
 authors = ["PrintNest"]
 edition = "2021"
@@ -32,6 +32,7 @@ rand = "0.8"
 anyhow = "1"
 once_cell = "1.20"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+tauri-plugin-updater = "2"
 
 [profile.dev]
 opt-level = 2
