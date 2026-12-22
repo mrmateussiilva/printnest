@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Brain, Layers, Moon, Sun, Zap } from "lucide-react";
 import { RollPackerScreen } from "./screens/RollPackerScreen";
 import { ClassifierManagerScreen } from "./screens/ClassifierManagerScreen";
+import { AboutPrintNest } from "./components/AboutPrintNest";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { ResourceMonitor } from "./components/ResourceMonitor";
 
@@ -39,9 +40,7 @@ export default function App() {
                   Rust + Tauri
                 </span>
               </div>
-              <p className="text-xs text-[var(--text-muted)]">
-                Montagem inteligente de rolos e classificação visual
-              </p>
+              <AboutPrintNest />
             </div>
           </div>
 

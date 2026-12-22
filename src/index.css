@@ -41,3 +41,16 @@
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0px;
 }
+
+.about-proof {
+  --crop-mark: var(--text-muted);
+  background-image:
+    linear-gradient(var(--crop-mark), var(--crop-mark)),
+    linear-gradient(var(--crop-mark), var(--crop-mark)),
+    linear-gradient(var(--crop-mark), var(--crop-mark)),
+    linear-gradient(var(--crop-mark), var(--crop-mark));
+  background-size: 16px 1px, 1px 16px, 16px 1px, 1px 16px;
+  background-position: left 12px top 12px, left 12px top 12px,
+    right 12px top 12px, right 12px top 12px;
+  background-repeat: no-repeat;
+}
